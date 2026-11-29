@@ -113,12 +113,12 @@ docker compose up -d                      # postgres + redis
 ## Phase Roadmap
 Update the checkbox when a phase is fully complete (tests green, quality checks pass).
 
-- [ ] **Phase 1 — Foundation & Skeleton** *(ACTIVE)*
+- [x] **Phase 1 — Foundation & Skeleton** *(complete 2026-11-29)*
       uv project, app factory, config, DB session, Alembic, `/health`, test scaffolding.
-- [ ] **Phase 2 — Core Domain & API Contract**
+- [x] **Phase 2 — Core Domain & API Contract** *(complete 2026-11-29)*
       JWT auth, User/Room/Member/StatusEvent models, rooms/members/statuses endpoints,
       migrations, OpenAPI export + Dart SDK script, tests.
-- [ ] **Phase 3 — Realtime Layer**
+- [ ] **Phase 3 — Realtime Layer** *(ACTIVE)*
       Redis pub/sub, WebSocket `/ws/rooms/{id}`, ConnectionManager, location streaming,
       presence + stale marking, status broadcast, WS tests.
 - [ ] **Phase 4 — Intelligence & Delivery**
@@ -139,3 +139,43 @@ Update the checkbox when a phase is fully complete (tests green, quality checks 
 - Do not introduce sync DB drivers or blocking I/O in request paths.
 - Do not commit `.env`, `__pycache__`, `.venv`, or generated SDK output.
 - If a task is ambiguous or requires an architectural decision, **ask before coding**.
+
+## Architecture Decisions (resolved)
+
+### AD-1: Auth — JWT everywhere; members are guests
+- JWT is the auth mechanism for all principals.
+- **Organizers** sign up / log in → standard user JWT (`type: "user"`, `sub: user_id`).
+- **Members** join via invite link with NO signup: `POST /rooms/{code}/join` issues a
+  **room-scoped guest JWT** (`type: "guest"`, `sub: guest_id`, `room_id`, `role: "member"`).
+- `Member` model: `user_id` NULLABLE (null for guests) + `guest_id` + `display_name`.
+- Creating a room also inserts the organizer's own `Member` row (`user_id` set,
+  `role: "organizer"`), so organizers are first-class room members and can send statuses
+  without a separate guest flow.
+- `get_current_principal` dependency returns a principal abstraction (`User` | `GuestMember`).
+- Guest tokens authorize only that room and expire with it.
+
+### AD-2: Maps = Google Maps; web demo is a separate static page
+- Mobile uses `google_maps_flutter` (Google Maps SDK). API keys live in env/secrets, NEVER committed.
+- The recruiter demo is a **separate lightweight static page** (plain HTML/JS + Google Maps
+  JavaScript SDK), served via FastAPI `StaticFiles`, subscribing to a read-only spectator
+  WebSocket (or polling endpoint). It is **not** Flutter Web.
+
+### AD-3: Room lifetime = TTL, not presence
+- `Room.expires_at` (default TTL, organizer-configurable) governs room lifetime.
+- A Phase 4 scheduled task closes expired rooms and wipes location data.
+- Room expiry is NEVER driven by member socket presence (riders pass through dead zones).
+- Phase 3 **stale-marking** is separate: per-member `last_seen_at` threshold → stale/grey dot.
+  Awareness only; does not affect room lifetime.
+
+### AD-4: PostGIS path — image now, geo columns in Phase 4
+- Use the `postgis/postgis` Docker image from Phase 1 (drop-in superset; avoids a later swap).
+- Phase 2 `LocationSample`: plain `latitude`/`longitude` DOUBLE PRECISION.
+- Phase 4 migration: `CREATE EXTENSION IF NOT EXISTS postgis;`, then add a derived
+  `geom geography(Point,4326)` column backfilled from lat/lng (+ trigger to keep in sync).
+  Add `geoalchemy2` to deps in Phase 4 only. Phase 2 code stays unaffected.
+
+### AD-5: motion_state in the location payload from Phase 3
+- Add `motion_state` enum (`still | in_vehicle | moving | unknown`) to the Phase 3 WebSocket
+  location message AND `LocationSample.motion_state`.
+- Populated on-device from activity recognition (Android Activity Recognition API / iOS CoreMotion).
+- Phase 4 idle engine combines dwell-time hysteresis + `motion_state == still`.

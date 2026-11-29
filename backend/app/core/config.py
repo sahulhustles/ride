@@ -1,0 +1,92 @@
+"""Typed application settings.
+
+Every environment-dependent value lives here (AGENTS.md: config only via
+``core/config.py``). No other module reads ``os.environ``.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["local", "test", "staging", "production"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+# Clearly-labelled placeholder for local development and tests only. Staging and
+# production refuse to start while this value is in place (see AD-1).
+_LOCAL_JWT_SECRET = "local-development-only-jwt-secret-do-not-use-in-production"
+
+
+class Settings(BaseSettings):
+    """Runtime configuration, loaded from environment variables and ``.env``."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- Application ---
+    app_name: str = "Convoy API"
+    app_version: str = "0.1.0"
+    environment: Environment = "local"
+    debug: bool = False
+    api_v1_prefix: str = "/api/v1"
+    log_level: LogLevel = "INFO"
+
+    # --- Database (PostGIS image from Phase 1; plain columns until Phase 4, AD-4) ---
+    database_url: str = "postgresql+asyncpg://convoy:convoy@127.0.0.1:5433/convoy"
+    db_echo: bool = False
+    db_pool_size: int = Field(default=5, ge=1)
+    db_max_overflow: int = Field(default=10, ge=0)
+
+    # --- Redis (Phase 3 fan-out / presence) ---
+    redis_url: str = "redis://127.0.0.1:6379/0"
+
+    # --- Auth (AD-1: JWT for organizers and room-scoped guest tokens) ---
+    jwt_secret: SecretStr = Field(default=SecretStr(_LOCAL_JWT_SECRET), min_length=32)
+    jwt_algorithm: Literal["HS256"] = "HS256"
+    access_token_expire_minutes: int = Field(default=12 * 60, ge=1)
+    guest_token_expire_minutes: int = Field(default=12 * 60, ge=1)
+
+    # --- Rooms (AD-3: lifetime is TTL-driven, never socket presence) ---
+    room_default_ttl_hours: int = Field(default=24, ge=1, le=24 * 14)
+    room_expiry_scan_interval_seconds: int = Field(default=60, ge=5)
+    member_stale_after_seconds: int = Field(default=120, ge=10)
+    status_default_ttl_minutes: int = Field(default=15, ge=1, le=24 * 60)
+
+    # --- Maps (AD-2: Google Maps; keys come from env and are never committed) ---
+    google_maps_api_key: SecretStr | None = None
+
+    # --- HTTP ---
+    cors_allow_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    @field_validator("google_maps_api_key", mode="before")
+    @classmethod
+    def _blank_maps_key_is_none(cls, value: object) -> object:
+        """Treat ``GOOGLE_MAPS_API_KEY=`` as unset instead of an empty secret."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _reject_local_secret_outside_local(self) -> Settings:
+        """Fail fast if a deployment is still using the local placeholder secret."""
+        if (
+            self.environment in {"staging", "production"}
+            and self.jwt_secret.get_secret_value() == _LOCAL_JWT_SECRET
+        ):
+            raise ValueError("JWT_SECRET must be set to a strong value outside local/test")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the process-wide settings singleton."""
+    return Settings()

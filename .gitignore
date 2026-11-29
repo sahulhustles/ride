@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Generated artifacts
+backend/openapi.json
+backend/sdk/
+flutter/packages/convoy_api/
+flutter/.dart_tool/
+
+# OS / editor
+.DS_Store
+.idea/

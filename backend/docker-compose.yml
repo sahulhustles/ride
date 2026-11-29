@@ -1,0 +1,45 @@
+name: convoy
+
+# Phase 1 local infrastructure. The API container arrives in Phase 4.
+#   podman compose up -d      (Docker is not installed on this machine)
+#   docker compose up -d      (equivalent where Docker is available)
+
+services:
+  postgres:
+    image: postgis/postgis:17-3.5
+    container_name: convoy-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-convoy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-convoy}
+      POSTGRES_DB: ${POSTGRES_DB:-convoy}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - convoy_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-convoy} -d ${POSTGRES_DB:-convoy}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: convoy-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - convoy_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  convoy_pgdata:
+    name: convoy_pgdata
+  convoy_redisdata:
+    name: convoy_redisdata
