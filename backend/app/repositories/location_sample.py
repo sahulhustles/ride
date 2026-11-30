@@ -1,0 +1,125 @@
+"""Location sample persistence."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, cast
+from uuid import UUID
+
+from sqlalchemy import CursorResult, delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.time import utcnow
+from app.models.location_sample import LocationSample
+
+
+@dataclass(frozen=True, slots=True)
+class NewLocationSample:
+    """Validated input for a batch insert (offline store-and-forward)."""
+
+    latitude: float
+    longitude: float
+    motion_state: str
+    recorded_at: datetime
+    accuracy_m: float | None = None
+    heading: float | None = None
+
+
+class LocationSampleRepository:
+    """All queries touching ``location_samples``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def create(
+        self,
+        *,
+        member_id: UUID,
+        latitude: float,
+        longitude: float,
+        motion_state: str,
+        recorded_at: datetime,
+        accuracy_m: float | None = None,
+        heading: float | None = None,
+        received_at: datetime | None = None,
+    ) -> LocationSample:
+        sample = LocationSample(
+            member_id=member_id,
+            latitude=latitude,
+            longitude=longitude,
+            motion_state=motion_state,
+            recorded_at=recorded_at,
+            accuracy_m=accuracy_m,
+            heading=heading,
+            received_at=received_at or utcnow(),
+        )
+        self._session.add(sample)
+        await self._session.flush()
+        return sample
+
+    async def create_many(
+        self,
+        *,
+        member_id: UUID,
+        samples: Sequence[NewLocationSample],
+        received_at: datetime,
+    ) -> list[LocationSample]:
+        """Insert a validated batch in one flush (order preserved)."""
+        rows = [
+            LocationSample(
+                member_id=member_id,
+                latitude=sample.latitude,
+                longitude=sample.longitude,
+                motion_state=sample.motion_state,
+                recorded_at=sample.recorded_at,
+                accuracy_m=sample.accuracy_m,
+                heading=sample.heading,
+                received_at=received_at,
+            )
+            for sample in samples
+        ]
+        self._session.add_all(rows)
+        await self._session.flush()
+        return rows
+
+    async def trim_for_member(self, member_id: UUID, keep: int) -> int:
+        """Delete all but the newest ``keep`` samples for a member.
+
+        Returns the number of rows removed.
+        """
+        newest_ids = (
+            select(LocationSample.id)
+            .where(LocationSample.member_id == member_id)
+            .order_by(LocationSample.id.desc())
+            .limit(keep)
+        )
+        result = await self._session.execute(
+            delete(LocationSample).where(
+                LocationSample.member_id == member_id,
+                LocationSample.id.not_in(newest_ids),
+            )
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+    async def list_for_member(self, member_id: UUID, *, limit: int = 100) -> list[LocationSample]:
+        """Return a member's newest samples, newest first."""
+        result = await self._session.execute(
+            select(LocationSample)
+            .where(LocationSample.member_id == member_id)
+            .order_by(LocationSample.id.desc())
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_recent_ascending(
+        self, member_id: UUID, *, limit: int = 100
+    ) -> list[LocationSample]:
+        """Return the newest ``limit`` samples in chronological order.
+
+        Idle detection walks history forwards, so the query fetches newest-first
+        with a limit and reverses the result rather than loading all history.
+        """
+        newest = await self.list_for_member(member_id, limit=limit)
+        return list(reversed(newest))

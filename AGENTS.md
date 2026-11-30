@@ -53,7 +53,7 @@ backend/
 │   ├── schemas/                # Pydantic v2 (request/response DTOs)
 │   ├── services/               # business logic (no DB session leaks, pure-ish)
 │   ├── repositories/           # data access (takes AsyncSession, returns models)
-│   ├── realtime/               # Phase 3: connection_manager.py, pubsub.py
+│   ├── realtime/               # Phase 3: connection_manager.py, pubsub.py, presence.py
 │   └── domain/                 # Phase 4: idle_detection.py, alerts.py, routes.py
 ├── alembic/
 ├── alembic.ini
@@ -118,10 +118,10 @@ Update the checkbox when a phase is fully complete (tests green, quality checks 
 - [x] **Phase 2 — Core Domain & API Contract** *(complete 2026-11-29)*
       JWT auth, User/Room/Member/StatusEvent models, rooms/members/statuses endpoints,
       migrations, OpenAPI export + Dart SDK script, tests.
-- [ ] **Phase 3 — Realtime Layer** *(ACTIVE)*
+- [x] **Phase 3 — Realtime Layer** *(complete 2026-11-29)*
       Redis pub/sub, WebSocket `/ws/rooms/{id}`, ConnectionManager, location streaming,
       presence + stale marking, status broadcast, WS tests.
-- [ ] **Phase 4 — Intelligence & Delivery**
+- [x] **Phase 4 — Intelligence & Delivery** *(complete 2026-11-30)*
       Offline store-and-forward, idle-detection engine + alerts, GPX/PostGIS route gaps,
       leader/sweeper roles, room TTL expiry task, Dockerfile/compose, README.
 

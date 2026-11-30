@@ -85,6 +85,13 @@ class ForbiddenError(AppError):
     code = "forbidden"
 
 
+class UnprocessableError(AppError):
+    """The request is well-formed but violates a business validation rule."""
+
+    status_code = 422
+    code = "validation_error"
+
+
 class ServiceUnavailableError(AppError):
     """A required dependency (database, Redis, ...) is not reachable."""
 

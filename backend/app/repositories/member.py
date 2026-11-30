@@ -58,3 +58,14 @@ class MemberRepository:
             select(Member).where(Member.room_id == room_id).order_by(Member.joined_at, Member.id)
         )
         return result.scalars().all()
+
+    async def get_by_room_and_id(self, room_id: UUID, member_id: UUID) -> Member | None:
+        result = await self._session.execute(
+            select(Member).where(Member.room_id == room_id, Member.id == member_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def update_role(self, member: Member, role: Role) -> Member:
+        member.role = role
+        await self._session.flush()
+        return member

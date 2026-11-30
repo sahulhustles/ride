@@ -14,9 +14,15 @@ from typing import Any, cast
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    create_async_engine,
+)
+from starlette.testclient import TestClient
 
 os.environ["ENVIRONMENT"] = "test"
 os.environ.setdefault(
@@ -35,7 +41,23 @@ from tests.helpers import ORGANIZER_EMAIL, ORGANIZER_NAME, ORGANIZER_PASSWORD
 
 TEST_DATABASE_URL = os.environ["TEST_DATABASE_URL"]
 
-_APP_TABLES = "users, rooms, members, status_events, location_samples"
+_APP_TABLES = "users, rooms, members, status_events, location_samples, routes, alerts"
+
+_GEOM_FUNCTION_SQL = """
+CREATE OR REPLACE FUNCTION location_samples_sync_geom()
+RETURNS trigger AS $$
+BEGIN
+    NEW.geom := ST_SetSRID(ST_MakePoint(NEW.longitude, NEW.latitude), 4326)::geography;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql
+"""
+
+_GEOM_TRIGGER_SQL = """
+CREATE TRIGGER trg_location_samples_sync_geom
+BEFORE INSERT OR UPDATE OF latitude, longitude ON location_samples
+FOR EACH ROW EXECUTE FUNCTION location_samples_sync_geom()
+"""
 
 
 def _database_name(url: str) -> str:
@@ -68,7 +90,13 @@ async def _create_schema(url: str) -> None:
     engine = create_async_engine(url)
     try:
         async with engine.begin() as connection:
+            # The test database is created with ``create_all`` rather than Alembic,
+            # so mirror the PostGIS extension and the geom sync trigger here.
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+            await connection.run_sync(Base.metadata.drop_all)
             await connection.run_sync(Base.metadata.create_all)
+            await connection.execute(text(_GEOM_FUNCTION_SQL))
+            await connection.execute(text(_GEOM_TRIGGER_SQL))
     finally:
         await engine.dispose()
 
@@ -145,6 +173,38 @@ async def db_session(app: FastAPI) -> AsyncIterator[AsyncSession]:
     """A database session for arranging test data directly."""
     async with app.state.session_factory() as session:
         yield session
+
+
+@pytest_asyncio.fixture
+async def db_engine(settings: Settings) -> AsyncIterator[AsyncEngine]:
+    """An engine bound to the pytest event loop for asserting persisted rows."""
+    engine = create_async_engine(settings.database_url)
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def redis_client(settings: Settings) -> AsyncIterator[Redis]:
+    """A Redis client bound to the pytest event loop."""
+    client = Redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+@pytest_asyncio.fixture
+async def ws_client(settings: Settings) -> AsyncIterator[Any]:
+    """A ``TestClient`` whose lifespan owns the app's engine and Redis client.
+
+    WebSocket tests need ``starlette.testclient.TestClient`` because httpx's
+    ``ASGITransport`` does not implement ``websocket_connect``.
+    """
+    application = create_app(settings)
+    with TestClient(application) as client:
+        yield client
 
 
 @pytest_asyncio.fixture

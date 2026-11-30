@@ -56,3 +56,12 @@ class RoomRepository:
         await self._session.execute(
             delete(LocationSample).where(LocationSample.member_id.in_(member_ids))
         )
+
+    async def list_expired(self, now: datetime) -> list[Room]:
+        """Open rooms whose TTL has elapsed."""
+        result = await self._session.execute(
+            select(Room)
+            .where(Room.closed_at.is_(None), Room.expires_at <= now)
+            .order_by(Room.expires_at, Room.id)
+        )
+        return list(result.scalars().all())

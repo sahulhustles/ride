@@ -13,9 +13,12 @@ from app.api.v1.endpoints.responses import (
     VALIDATION_ERROR,
     ResponseMap,
 )
-from app.core.deps import DbSessionDep, PrincipalDep, SettingsDep, UserPrincipalDep
-from app.schemas.member import MemberResponse
+from app.core.deps import DbSessionDep, PrincipalDep, RedisDep, SettingsDep, UserPrincipalDep
+from app.schemas.member import MemberResponse, RoleUpdateRequest
+from app.schemas.presence import PresenceEntry
 from app.schemas.room import RoomCreateRequest, RoomResponse
+from app.services.presence import PresenceService
+from app.services.roles import RoleService
 from app.services.room import RoomService
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
@@ -76,6 +79,41 @@ async def list_members(
 ) -> list[MemberResponse]:
     """List everyone currently in the room."""
     return await RoomService(db, settings).list_members(room_id, principal)
+
+
+@router.patch(
+    "/{room_id}/members/{member_id}/role",
+    response_model=MemberResponse,
+    responses=_WRITE_ERRORS,
+    summary="Assign a leader/sweeper role",
+)
+async def assign_member_role(
+    room_id: UUID,
+    member_id: UUID,
+    payload: RoleUpdateRequest,
+    db: DbSessionDep,
+    settings: SettingsDep,
+    organizer: UserPrincipalDep,
+) -> MemberResponse:
+    """Organizer-only: set a member to ``leader``, ``sweeper``, or ``member``."""
+    return await RoleService(db, settings).assign_role(room_id, member_id, payload, organizer)
+
+
+@router.get(
+    "/{room_id}/presence",
+    response_model=list[PresenceEntry],
+    responses=_READ_ERRORS,
+    summary="List room presence",
+)
+async def list_presence(
+    room_id: UUID,
+    db: DbSessionDep,
+    redis: RedisDep,
+    settings: SettingsDep,
+    principal: PrincipalDep,
+) -> list[PresenceEntry]:
+    """Return online/offline/stale presence for every member of the room."""
+    return await PresenceService(db, redis, settings).list_presence(room_id, principal)
 
 
 @router.delete(

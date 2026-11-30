@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     room_expiry_scan_interval_seconds: int = Field(default=60, ge=5)
     member_stale_after_seconds: int = Field(default=120, ge=10)
     status_default_ttl_minutes: int = Field(default=15, ge=1, le=24 * 60)
+    # Realtime layer: keep only the newest N GPS samples per member.
+    location_history_limit: int = Field(default=100, ge=1, le=10_000)
+
+    # --- Idle detection and alerts (Phase 4) ---
+    idle_threshold_seconds: int = Field(default=300, ge=1)
+    dwell_radius_meters: float = Field(default=50.0, gt=0)
+    alert_dedupe_window_seconds: int = Field(default=600, ge=1)
+    # Offline store-and-forward: cap one upload so a client cannot exhaust memory.
+    location_batch_max_size: int = Field(default=500, ge=1, le=5_000)
+    # GPX import guardrails.
+    gpx_max_points: int = Field(default=10_000, ge=2)
 
     # --- Maps (AD-2: Google Maps; keys come from env and are never committed) ---
     google_maps_api_key: SecretStr | None = None

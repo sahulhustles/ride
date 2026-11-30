@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.core.principal import GuestPrincipal, Principal, UserPrincipal
 from app.core.time import utcnow
+from app.models.member import Member
 from app.models.room import Room
 from app.repositories.member import MemberRepository
 from app.repositories.room import RoomRepository
@@ -57,3 +58,25 @@ async def get_accessible_room(
     if member is None:
         raise ForbiddenError("you do not have access to this room", code="room_access_denied")
     return room
+
+
+async def get_member_for_principal(
+    session: AsyncSession,
+    room_id: UUID,
+    principal: Principal,
+) -> Member:
+    """Resolve the caller's ``Member`` row in ``room_id`` (403 when absent)."""
+    members = MemberRepository(session)
+    if isinstance(principal, GuestPrincipal):
+        if principal.room_id != room_id:
+            raise ForbiddenError(
+                "guest token is scoped to another room",
+                code="room_scope_mismatch",
+            )
+        member = await members.get_by_id(principal.member_id)
+    else:
+        member = await members.get_by_room_and_user(room_id, principal.user_id)
+
+    if member is None or member.room_id != room_id:
+        raise ForbiddenError("you are not a member of this room", code="not_a_member")
+    return member

@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
+
+
+class RoleUpdateRequest(BaseModel):
+    """Organizer-only role assignment (the organizer role is not assignable)."""
+
+    role: Literal["leader", "sweeper", "member"]
 
 
 class MemberResponse(BaseModel):

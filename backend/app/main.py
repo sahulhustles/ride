@@ -7,6 +7,8 @@ the lifespan. The lifespan owns startup logging and shutdown disposal.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,6 +22,9 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import create_engine, create_session_factory
+from app.realtime.connection_manager import connection_manager
+from app.realtime.pubsub import PubSubManager
+from app.tasks.room_expiry import room_expiry_loop
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +42,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.app_version,
             settings.environment,
         )
+        await app.state.pubsub.start()
+        expiry_task = asyncio.create_task(room_expiry_loop(app))
         try:
             yield
         finally:
+            expiry_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await expiry_task
+            await app.state.pubsub.stop()
             await app.state.redis.aclose()
             await app.state.engine.dispose()
             logger.info("shutdown complete")
@@ -61,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.engine = create_engine(settings)
     application.state.session_factory = create_session_factory(application.state.engine)
     application.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    application.state.pubsub = PubSubManager(application.state.redis, connection_manager)
 
     application.add_middleware(
         CORSMiddleware,
