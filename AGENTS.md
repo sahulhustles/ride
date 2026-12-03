@@ -124,6 +124,10 @@ Update the checkbox when a phase is fully complete (tests green, quality checks 
 - [x] **Phase 4 — Intelligence & Delivery** *(complete 2026-11-30)*
       Offline store-and-forward, idle-detection engine + alerts, GPX/PostGIS route gaps,
       leader/sweeper roles, room TTL expiry task, Dockerfile/compose, README.
+- [x] **Phase 5 — Server Readiness for Real Phones** *(complete 2026-11-30)*
+      Real-time alert broadcasts (AD-6), last-known-positions endpoint (AD-8), device
+      token registration (AD-9), FCM push dispatch (AD-7), HTTPS/production config
+      and middleware (AD-10), tests, migration, docs.
 
 ## Definition of Done (every phase)
 1. Feature implemented per the layering rules.
@@ -179,3 +183,61 @@ Update the checkbox when a phase is fully complete (tests green, quality checks 
   location message AND `LocationSample.motion_state`.
 - Populated on-device from activity recognition (Android Activity Recognition API / iOS CoreMotion).
 - Phase 4 idle engine combines dwell-time hysteresis + `motion_state == still`.
+
+### AD-6: Alert delivery — commit first, broadcast second, push last
+- An idle alert is only broadcast and pushed when a **new** `Alert` row is created
+  (`AlertDispatchResult.created == True`). Dedupe-window hits and spatial merges
+  are persisted updates only — no duplicate WS frames or pushes.
+- The commit happens inside `evaluate_idle_for_member` before `_publish_alert` and
+  `_schedule_dispatch` run, so no observer ever sees an alert the database rolled back.
+- Both the WebSocket location path (`RealtimeService.record_location`) and the batch
+  ingestion path (`LocationService.ingest_batch`) call the same service and receive the
+  same `AlertDispatchResult`, ensuring identical delivery semantics.
+- Push dispatch runs as a background `asyncio.create_task` so the originating location
+  request (WS or HTTP) never waits for FCM.
+
+### AD-7: FCM is optional; no credentials required for local/test
+- `FCM_ENABLED` (default `False`) gates the entire push path. When disabled or when
+  credentials are missing, `build_dispatcher` returns the `LoggingNotificationDispatcher`
+  only, so the app boots and tests pass with zero Firebase configuration.
+- When enabled with credentials (`FCM_SERVICE_ACCOUNT_JSON` or `FCM_CREDENTIALS_PATH`),
+  a `CompositeNotificationDispatcher` fans the notification to logging + FCM.
+- `firebase-admin` is synchronous; every call is offloaded via `asyncio.to_thread`.
+- Failed sends with `UNREGISTERED`/`INVALID_ARGUMENT` delete the offending
+  `DeviceToken` row; all other failures are logged and swallowed. The alert row is
+  already committed, so a push failure must not break the location request.
+
+### AD-8: Last-known-positions is pure location; presence is separate
+- `GET /api/v1/rooms/{room_id}/locations/latest` returns one newest sample per member.
+  Members with zero samples are **omitted**; the client calls `GET .../presence` in
+  parallel for awareness (no merge).
+- The query uses `DISTINCT ON (member_id) ORDER BY recorded_at DESC, id DESC` backed by
+  the composite index `(member_id, recorded_at DESC)`. Out-of-order batch uploads still
+  resolve to the true newest device position.
+- No presence merging or `last_seen_at` logic in this endpoint (AD-3: stale marking is
+  separate and belongs in `/presence`).
+
+### AD-9: Device tokens die with the room
+- `DeviceToken` is scoped to a `Member` (guests and organizers both register).
+* `DELETE /rooms/{id}` (organizer close) and the Phase 4 expiry task both call
+  `RoomRepository.wipe_device_tokens(room_id)` — tokens are deleted when the room
+  closes or expires. No push identifier survives a room.
+- Tokens are registered per member; `POST /rooms/{id}/devices` upserts on
+  `(member_id, token)` and refreshes `last_seen_at`. Idempotent re-registration
+  updates the platform.
+
+### AD-10: HTTPS enforcement and baseline security headers
+- `PUBLIC_BASE_URL` must be `https://` in `staging`/`production` (boot guard in
+  `Settings` validator); `http://` is only allowed in `local`/`test`.
+- `TrustedHostMiddleware` with `ALLOWED_HOSTS` rejects requests with unknown `Host`
+  headers (400). Defaults include `testserver` for the test client.
+- Every response receives:
+  * `X-Content-Type-Options: nosniff`
+  * `Referrer-Policy: no-referrer`
+  * `Strict-Transport-Security: max-age=31536000; includeSubDomains` (only when
+    `environment != "local"`; the test environment still sends HSTS unless explicitly
+    local, but the validator requires HTTPS for staging/production `PUBLIC_BASE_URL`).
+- Deployment (not done by this repo): run uvicorn with `--proxy-headers
+  --forwarded-allow-ips="*"` behind a TLS-terminating reverse proxy so the app sees the
+  original `Host`/`X-Forwarded-*` headers. WebSocket clients connect via `wss://`.
+  The invite links built by `Settings.invite_url(code)` use `PUBLIC_BASE_URL`.

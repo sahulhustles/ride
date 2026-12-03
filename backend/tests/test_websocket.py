@@ -461,7 +461,21 @@ async def test_websocket_still_trace_creates_idle_alert(
             payload["recorded_at"] = f"2026-11-29T10:0{index}:00+00:00"
             ws.send_json({"type": "location", "payload": payload})
         ws.send_json({"type": "ping"})
-        assert ws.receive_json()["type"] == "pong"
+        messages: list[dict[str, Any]] = []
+        for _ in range(20):
+            message = ws.receive_json()
+            messages.append(message)
+            if message["type"] == "pong":
+                break
+
+    # The alert is broadcast to the room before the ping is answered (AD-6).
+    alert_messages = [message for message in messages if message["type"] == "alert"]
+    assert len(alert_messages) == 1
+    alert_payload = alert_messages[0]["payload"]
+    assert alert_payload["room_id"] == str(room_id)
+    assert alert_payload["alert_type"] == "idle"
+    assert alert_payload["triggering_member_id"] == str(organizer_member_id)
+    assert alert_payload["member_ids"] == [str(organizer_member_id)]
 
     session_factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with session_factory() as session:

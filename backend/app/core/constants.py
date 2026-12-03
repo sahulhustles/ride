@@ -29,3 +29,7 @@ ASSIGNABLE_ROLES: Final[tuple[Role, ...]] = (ROLE_LEADER, ROLE_SWEEPER, ROLE_MEM
 
 AlertType = Literal["idle"]
 ALERT_IDLE: Final[AlertType] = "idle"
+
+Platform = Literal["android", "ios", "web"]
+
+PLATFORMS: Final[tuple[Platform, ...]] = ("android", "ios", "web")

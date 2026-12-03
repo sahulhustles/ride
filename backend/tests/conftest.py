@@ -41,7 +41,9 @@ from tests.helpers import ORGANIZER_EMAIL, ORGANIZER_NAME, ORGANIZER_PASSWORD
 
 TEST_DATABASE_URL = os.environ["TEST_DATABASE_URL"]
 
-_APP_TABLES = "users, rooms, members, status_events, location_samples, routes, alerts"
+_APP_TABLES = (
+    "users, rooms, members, status_events, location_samples, routes, alerts, device_tokens"
+)
 
 _GEOM_FUNCTION_SQL = """
 CREATE OR REPLACE FUNCTION location_samples_sync_geom()

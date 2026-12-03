@@ -24,6 +24,8 @@ from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.principal import GuestPrincipal, Principal, UserPrincipal
 from app.core.security import ExpiredTokenError, InvalidTokenError, decode_token
 from app.core.time import utcnow
+from app.domain.alerts import NotificationDispatcher
+from app.realtime.pubsub import PubSubManager
 from app.repositories.member import MemberRepository
 from app.repositories.room import RoomRepository
 from app.repositories.user import UserRepository
@@ -54,6 +56,16 @@ def get_app_settings(request: Request) -> Settings:
     return cast(Settings, request.app.state.settings)
 
 
+def get_pubsub(request: Request) -> PubSubManager:
+    """Return the application's room pub/sub manager."""
+    return cast(PubSubManager, request.app.state.pubsub)
+
+
+def get_alert_dispatcher(request: Request) -> NotificationDispatcher:
+    """Return the configured alert dispatcher (logging or logging+FCM)."""
+    return cast(NotificationDispatcher, request.app.state.alert_dispatcher)
+
+
 async def get_db(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> AsyncIterator[AsyncSession]:
@@ -70,6 +82,8 @@ EngineDep = Annotated[AsyncEngine, Depends(get_engine)]
 DbSessionDep = Annotated[AsyncSession, Depends(get_db)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
+PubSubDep = Annotated[PubSubManager, Depends(get_pubsub)]
+AlertDispatcherDep = Annotated[NotificationDispatcher, Depends(get_alert_dispatcher)]
 
 
 async def get_current_principal(

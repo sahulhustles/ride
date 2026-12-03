@@ -44,6 +44,7 @@ class RoomExpiryService:
             for room in rooms:
                 room.closed_at = now
                 await repository.wipe_location_data(room.id)
+                await repository.wipe_device_tokens(room.id)
                 expired.append(room.id)
             if rooms:
                 await session.commit()

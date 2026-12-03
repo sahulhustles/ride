@@ -79,7 +79,7 @@ class RoomService:
             role=ROLE_ORGANIZER,
         )
         await self._session.commit()
-        return RoomResponse.model_validate(room)
+        return self._room_response(room)
 
     async def join_room(self, code: str, payload: JoinRequest) -> JoinRoomResponse:
         """Join by invite code and receive a room-scoped guest token (no signup)."""
@@ -109,13 +109,13 @@ class RoomService:
             expires_in=issued.expires_in,
             principal=PrincipalResponse.from_principal(principal),
             member=MemberResponse.model_validate(member),
-            room=RoomResponse.model_validate(room),
+            room=self._room_response(room),
         )
 
     async def get_room(self, room_id: UUID, principal: Principal) -> RoomResponse:
         """Read a room the principal may access."""
         room = await get_accessible_room(self._session, room_id, principal)
-        return RoomResponse.model_validate(room)
+        return self._room_response(room)
 
     async def list_members(self, room_id: UUID, principal: Principal) -> list[MemberResponse]:
         """List the riders in a room."""
@@ -135,8 +135,14 @@ class RoomService:
 
         room.closed_at = utcnow()
         await self._rooms.wipe_location_data(room.id)
+        await self._rooms.wipe_device_tokens(room.id)
         await self._session.commit()
-        return RoomResponse.model_validate(room)
+        return self._room_response(room)
+
+    def _room_response(self, room: object) -> RoomResponse:
+        """Serialise a room and attach its public invite link (AD-10)."""
+        response = RoomResponse.model_validate(room)
+        return response.model_copy(update={"invite_url": self._settings.invite_url(response.code)})
 
     async def _allocate_code(self) -> str:
         for _ in range(10):

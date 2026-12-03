@@ -189,7 +189,12 @@ async def websocket_endpoint(
     presence = PresenceManager(redis, settings)
     await presence.mark_online(room_id, member_id)
 
-    service = RealtimeService(session_factory, settings)
+    service = RealtimeService(
+        session_factory,
+        settings,
+        dispatcher=websocket.app.state.alert_dispatcher,
+        pubsub=pubsub,
+    )
 
     # Register connection
     connection_manager.connect(room_id, member_id, websocket)

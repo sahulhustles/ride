@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
     auth,
+    devices,
     health,
     locations,
     rooms,
@@ -21,5 +22,6 @@ api_router.include_router(auth.join_router)
 api_router.include_router(rooms.router)
 api_router.include_router(statuses.router)
 api_router.include_router(locations.router)
+api_router.include_router(devices.router)
 api_router.include_router(routes.router)
 api_router.include_router(ws.ws_router)

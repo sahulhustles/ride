@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Text,
+    desc,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -36,6 +37,8 @@ class LocationSample(Base):
             "motion_state IN ('still', 'in_vehicle', 'moving', 'unknown')",
             name="ck_location_samples_motion_state_valid",
         ),
+        # Supports ``DISTINCT ON (member_id) ... ORDER BY recorded_at DESC``.
+        Index("ix_location_samples_member_recorded", "member_id", desc("recorded_at")),
         Index("ix_location_samples_geom", "geom", postgresql_using="gist"),
     )
 

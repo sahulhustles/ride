@@ -77,6 +77,7 @@ class AlertNotification:
     room_id: UUID
     type: str
     member_ids: tuple[UUID, ...]
+    triggering_member_id: UUID
     latitude: float
     longitude: float
     created_at: datetime
@@ -91,6 +92,7 @@ class AlertDispatchResult:
     created: bool
     merged: bool
     deduped: bool
+    notification: AlertNotification | None = None
 
 
 class LoggingNotificationDispatcher:
@@ -129,14 +131,18 @@ class AlertService:
         alert: IdleAlert,
         *,
         now: datetime | None = None,
+        notify: bool = True,
     ) -> AlertDispatchResult:
-        """Dedupe, aggregate, persist, and dispatch one idle alert.
+        """Dedupe, aggregate, persist, and optionally dispatch one idle alert.
 
         * If the same member already has an unresolved idle alert inside the
           dedupe window, nothing is written or sent.
         * If another unresolved alert is within ``cluster_radius_meters``, the
           member is merged into that alert (one alert for a group breakdown).
         * Otherwise a new alert row is created.
+
+        ``notify=False`` lets the orchestrator commit first and dispatch the
+        returned notification off the request path (Phase 5, AD-6).
         """
         current = now or datetime.now(UTC)
         since = current.timestamp() - self._dedupe_window_seconds
@@ -164,17 +170,20 @@ class AlertService:
                 room_id=cluster.room_id,
                 type=cluster.type,
                 member_ids=tuple(merged_members),
+                triggering_member_id=alert.member_id,
                 latitude=cluster.latitude or alert.latitude,
                 longitude=cluster.longitude or alert.longitude,
                 created_at=cluster.created_at,
                 aggregated=True,
             )
-            await self._dispatcher.dispatch(notification)
+            if notify:
+                await self._dispatcher.dispatch(notification)
             return AlertDispatchResult(
                 alert=cluster,
                 created=False,
                 merged=True,
                 deduped=False,
+                notification=notification,
             )
 
         created = await self._store.create(
@@ -186,23 +195,25 @@ class AlertService:
             member_ids=[alert.member_id],
             created_at=current,
         )
-        await self._dispatcher.dispatch(
-            AlertNotification(
-                alert_id=created.id,
-                room_id=created.room_id,
-                type=created.type,
-                member_ids=tuple(created.member_ids),
-                latitude=alert.latitude,
-                longitude=alert.longitude,
-                created_at=created.created_at,
-                aggregated=False,
-            )
+        notification = AlertNotification(
+            alert_id=created.id,
+            room_id=created.room_id,
+            type=created.type,
+            member_ids=tuple(created.member_ids),
+            triggering_member_id=alert.member_id,
+            latitude=alert.latitude,
+            longitude=alert.longitude,
+            created_at=created.created_at,
+            aggregated=False,
         )
+        if notify:
+            await self._dispatcher.dispatch(notification)
         return AlertDispatchResult(
             alert=created,
             created=True,
             merged=False,
             deduped=False,
+            notification=notification,
         )
 
     def _nearest_cluster(

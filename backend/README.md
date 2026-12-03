@@ -4,10 +4,12 @@ Real-time group-travel backend for **Convoy**: ephemeral rooms, live locations, 
 alerts, and a resilience layer for dead zones. See `../readme.md` for the product story and
 `../AGENTS.md` for the engineering contract.
 
-**Status: Phase 4 complete** — core domain, JWT auth, rooms/members/statuses API, the
-realtime layer (WebSocket + Redis pub/sub + presence), and the intelligence layer:
+**Status: Phase 5 complete** — core domain, JWT auth, rooms/members/statuses API, the
+realtime layer (WebSocket + Redis pub/sub + presence), the intelligence layer:
 offline batch upload, idle detection + alerts, GPX/PostGIS route gaps, leader/sweeper
-roles, and TTL room expiry. Docker delivery and docs are included.
+roles, TTL room expiry, and **Phase 5: real-time alert broadcasts, last-known-positions
+endpoint, device token registration, FCM push dispatch, and HTTPS/production
+config/middleware**. Docker delivery and docs are included.
 
 ---
 
@@ -73,12 +75,15 @@ All endpoints are under `/api/v1`. Errors always use
 | POST | `/rooms/{id}/statuses` | user/guest member | Broadcast `stuck`/`wait`/`coffee`/`restroom` |
 | GET | `/rooms/{id}/statuses` | user/guest | Active (non-expired) statuses |
 | POST | `/rooms/{id}/locations/batch` | user/guest member | Upload queued GPS samples after a dead zone |
+| GET | `/rooms/{id}/locations/latest` | user/guest member | Last known position per member (no samples → omitted) |
+| POST | `/rooms/{id}/devices` | user/guest member | Register or refresh a push token |
+| DELETE | `/rooms/{id}/devices/{device_id}` | user/guest member | Delete a push token |
 | PATCH | `/rooms/{id}/members/{member_id}/role` | organizer | Assign `leader`/`sweeper`/`member` |
 | POST | `/rooms/{id}/routes` | user/guest member | Import a GPX track as a PostGIS `LineString` |
 | GET | `/rooms/{id}/routes` | user/guest | List room routes |
 | GET | `/rooms/{id}/routes/{route_id}/progress` | user/guest | Per-member fraction along the route |
 | GET | `/rooms/{id}/routes/{route_id}/gaps` | user/guest | Distance along the route between consecutive members |
-| WS | `/ws/rooms/{id}` | user/guest member | Real-time location, status, presence over WebSocket |
+| WS | `/ws/rooms/{id}` | user/guest member | Real-time location, status, presence, **alert** over WebSocket |
 
 ### Authentication (AD-1)
 
@@ -305,6 +310,139 @@ The app lifespan starts `room_expiry_loop`, which scans every
 Expiry is driven only by the TTL clock, never by socket presence, because riders may be
 in a dead zone when the room ends.
 
+## Phase 5 — Server Readiness for Real Phones
+
+### Real-time alert broadcasts (AD-6)
+
+When the idle engine creates a **new** alert row (not a dedupe hit or spatial merge),
+the system:
+
+1. Commits the transaction so the alert is durable.
+2. Publishes a `WebSocketAlertMessage` (`type: "alert"`) to the room channel so every
+   connected WebSocket client receives it immediately. The envelope includes
+   `room_id`, `alert_id`, `alert_type`, `member_ids` (the affected member UUIDs),
+   `triggering_member_id`, `latitude`, `longitude`, and `created_at`. The triggering
+   member receives it too (alerts are system events, not echoes).
+3. Schedules a background FCM multicast push (see below) so offline or backgrounded
+   riders are notified.
+
+Both the WebSocket location path and the batch ingestion path call the same
+`evaluate_idle_for_member` service, which returns an `AlertDispatchResult`. Only
+`created=True` triggers a broadcast/push; `deduped=True` or `merged=True` are
+persisted updates only.
+
+### Last-known-positions endpoint (AD-8)
+
+`GET /api/v1/rooms/{room_id}/locations/latest` returns one newest sample per member:
+
+```json
+[
+  {
+    "member_id": "550e8400-e29b-41d4-a716-446655440000",
+    "display_name": "Asha",
+    "role": "organizer",
+    "latitude": 15.2993,
+    "longitude": 74.1240,
+    "motion_state": "still",
+    "accuracy_m": 4.5,
+    "heading": 180.0,
+    "recorded_at": "2026-11-30T10:05:00+00:00",
+    "received_at": "2026-11-30T10:05:01+00:00"
+  }
+]
+```
+
+Members with zero location samples are intentionally omitted (presence is a separate
+endpoint). The query uses Postgres `DISTINCT ON (member_id) ORDER BY recorded_at DESC, id DESC`
+backed by a composite index `(member_id, recorded_at DESC)`, so out-of-order batch
+uploads still resolve to the true newest device position.
+
+### Device token registration (AD-9)
+
+Room members register their FCM/APNs tokens:
+
+```http
+POST /api/v1/rooms/{room_id}/devices
+Authorization: Bearer <user-or-guest-jwt>
+Content-Type: application/json
+
+{"token": "fcm-token-xyz", "platform": "android"}
+```
+
+* **Member-only** — the caller's member row in the room is the token owner.
+* **UPSERT** on `(member_id, token)` — re-registering the same token refreshes
+  `last_seen_at` and updates the platform.
+* `DELETE /api/v1/rooms/{room_id}/devices/{device_id}` removes one of the caller's
+  own tokens (204).
+* Tokens are deleted when the room closes (organizer) or expires (background task).
+  No push identifier survives a room.
+
+Supported platforms: `android`, `ios`, `web` (validated by a CHECK constraint).
+
+### FCM push dispatch (AD-6 / AD-7)
+
+`app/services/notifications.py` provides:
+
+* `FcmNotificationDispatcher` — resolves recipients and sends a **data-only** multicast
+  through Firebase Cloud Messaging.
+* `CompositeNotificationDispatcher` — fans out to logging + FCM.
+* `build_dispatcher` — config-driven selection; the app boots and tests pass with
+  FCM disabled and no credentials.
+
+**Recipient resolution (AD-6):** all room members with a token, minus the triggering
+member, minus members currently connected over WebSocket (they already received the
+WS alert). One push per alert row per recipient device.
+
+**Payload (data-only, no raw coordinates):**
+```json
+{
+  "room_id": "...", "alert_id": "...", "alert_type": "idle",
+  "member_ids": "[\"...\", \"...\"]"
+}
+```
+
+**Provider failures:** `UNREGISTERED` and `INVALID_ARGUMENT` delete the offending
+`DeviceToken` row; all other errors are logged and swallowed. The dispatch runs as
+an `asyncio.create_task` background task, never inline on the WS receive path.
+
+**Config (AD-7):**
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `FCM_ENABLED` | `false` | Master switch; `true` + credentials → composite (logging + FCM), else logging only |
+| `FCM_PROJECT_ID` | — | Optional Firebase project override |
+| `FCM_SERVICE_ACCOUNT_JSON` | — | SecretStr; masked in logs/repr |
+| `FCM_CREDENTIALS_PATH` | — | Alternative: path to the service-account JSON file |
+
+`firebase-admin` is synchronous, so every call is offloaded via `asyncio.to_thread`.
+
+### HTTPS & production transport safety (AD-10)
+
+| Setting | Default | Notes |
+|---|---|---|
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:8000` | **Must use `https://` in `staging`/`production`** (boot guard) |
+| `ALLOWED_HOSTS` | `["localhost", "127.0.0.1", "testserver"]` | Enforced by `TrustedHostMiddleware` |
+
+**Middleware added in `create_app`:**
+
+* `TrustedHostMiddleware` with `ALLOWED_HOSTS` — rejects requests with unknown `Host`
+  headers (400).
+* Security headers on every response:
+  * `X-Content-Type-Options: nosniff` (always)
+  * `Referrer-Policy: no-referrer` (always)
+  * `Strict-Transport-Security: max-age=31536000; includeSubDomains` (only when
+    `environment != "local"`)
+
+**Deployment notes (no hosting/proxy setup is performed by this repo):**
+
+* Run uvicorn with `--proxy-headers --forwarded-allow-ips="*"` behind a reverse proxy
+  so the app sees the original `Host`/`X-Forwarded-*` headers.
+* Terminate TLS at the proxy; the app only sees `http://` internally but validates
+  `PUBLIC_BASE_URL` is `https://` in staging/production.
+* WebSocket clients must connect via `wss://` (the proxy upgrades `ws://` → `wss://`).
+* The invite links built by `Settings.invite_url(code)` use `PUBLIC_BASE_URL` and are
+  what riders share.
+
 ## Data model
 
 | Table | Notes |
@@ -312,6 +450,7 @@ in a dead zone when the room ends.
 | `users` | UUID PK, unique email, argon2id `password_hash`, timestamps |
 | `rooms` | UUID PK, unique 8-char invite `code`, `organizer_id`, `expires_at` (TTL), `closed_at` |
 | `members` | user members (`user_id`, nullable) and guests (`guest_id`); `role` is `organizer`/`leader`/`sweeper`/`member`; the room creator gets a `role="organizer"` row; partial unique index per room/user, unique per room/guest |
+| `device_tokens` | UUID PK, `member_id` FK CASCADE, `token` TEXT NOT NULL, `platform` CHECK (`android`/`ios`/`web`), `created_at`/`last_seen_at`, unique on `(member_id, token)`, index on `token` |
 | `status_events` | type check constraint, `sent_at`/`expires_at` |
 | `location_samples` | BIGSERIAL PK, lat/lng doubles, derived `geom geography(Point,4326)` NOT NULL with GIST index, `motion_state` TEXT NOT NULL default `unknown` with CHECK (`still`/`in_vehicle`/`moving`/`unknown`), `accuracy_m`, `heading`, `recorded_at`/`received_at` (AD-4, AD-5) |
 | `routes` | UUID PK, `room_id`, name, `geom geography(LineString,4326)` NOT NULL with GIST index, `point_count`, `created_at` |
@@ -419,3 +558,4 @@ deletes its room at the end.
 - [x] Phase 2 — Core Domain & API Contract
 - [x] Phase 3 — Realtime Layer
 - [x] Phase 4 — Intelligence & Delivery
+- [x] Phase 5 — Server Readiness for Real Phones

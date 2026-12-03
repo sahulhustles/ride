@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.core.constants import MotionState
+from app.core.constants import AlertType, MotionState
 
 
 class WebSocketLocationMessage(BaseModel):
@@ -40,13 +40,31 @@ class WebSocketPresenceMessage(BaseModel):
     role: str | None = None
 
 
+class WebSocketAlertMessage(BaseModel):
+    """Outbound idle alert (Phase 5, AD-6).
+
+    Alerts are system events, not echoes of a member frame, so they are broadcast
+    to every connected client in the room.
+    """
+
+    room_id: UUID
+    alert_id: UUID
+    alert_type: AlertType
+    member_ids: list[UUID]
+    triggering_member_id: UUID
+    latitude: float
+    longitude: float
+    created_at: datetime
+
+
 class WebSocketMessage(BaseModel):
     """Discriminated union of all WS message types (server → client)."""
 
-    type: Literal["location", "status", "presence", "error", "ack"]
+    type: Literal["location", "status", "presence", "alert", "error", "ack"]
     payload: (
         WebSocketLocationMessage
         | WebSocketStatusMessage
         | WebSocketPresenceMessage
+        | WebSocketAlertMessage
         | dict[str, Any]
     )

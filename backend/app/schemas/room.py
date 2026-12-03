@@ -32,6 +32,9 @@ class RoomResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
     closed_at: datetime | None
+    # Derived from ``PUBLIC_BASE_URL`` when the service serialises the room; the
+    # default only exists so ``model_validate`` accepts a bare ORM object.
+    invite_url: str = Field(default="", description="Absolute invite link for this room")
 
 
 class JoinRequest(BaseModel):

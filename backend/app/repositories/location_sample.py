@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import utcnow
 from app.models.location_sample import LocationSample
+from app.models.member import Member
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,22 @@ class NewLocationSample:
     recorded_at: datetime
     accuracy_m: float | None = None
     heading: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LatestLocationRow:
+    """The newest sample per member, joined with member display data."""
+
+    member_id: UUID
+    display_name: str
+    role: str
+    latitude: float
+    longitude: float
+    motion_state: str
+    accuracy_m: float | None
+    heading: float | None
+    recorded_at: datetime
+    received_at: datetime
 
 
 class LocationSampleRepository:
@@ -123,3 +140,49 @@ class LocationSampleRepository:
         """
         newest = await self.list_for_member(member_id, limit=limit)
         return list(reversed(newest))
+
+    async def latest_for_room(self, room_id: UUID) -> list[LatestLocationRow]:
+        """One newest sample per member (members with no samples are absent).
+
+        ``DISTINCT ON`` picks the row with the greatest ``recorded_at`` for each
+        member, so out-of-order batch uploads still resolve to the true newest
+        device position. The ``id DESC`` tie-break keeps equal timestamps stable.
+        """
+        statement = (
+            select(
+                LocationSample.member_id,
+                Member.display_name,
+                Member.role,
+                LocationSample.latitude,
+                LocationSample.longitude,
+                LocationSample.motion_state,
+                LocationSample.accuracy_m,
+                LocationSample.heading,
+                LocationSample.recorded_at,
+                LocationSample.received_at,
+            )
+            .join(Member, Member.id == LocationSample.member_id)
+            .where(Member.room_id == room_id)
+            .order_by(
+                LocationSample.member_id,
+                LocationSample.recorded_at.desc(),
+                LocationSample.id.desc(),
+            )
+        )
+        statement._distinct_on = (LocationSample.member_id,)  # type: ignore[assignment]
+        result = await self._session.execute(statement)
+        return [
+            LatestLocationRow(
+                member_id=row.member_id,
+                display_name=row.display_name,
+                role=row.role,
+                latitude=row.latitude,
+                longitude=row.longitude,
+                motion_state=row.motion_state,
+                accuracy_m=row.accuracy_m,
+                heading=row.heading,
+                recorded_at=row.recorded_at,
+                received_at=row.received_at,
+            )
+            for row in result.all()
+        ]

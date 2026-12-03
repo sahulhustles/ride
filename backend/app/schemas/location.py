@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.constants import MotionState
 
@@ -31,4 +32,25 @@ class LocationBatchResponse(BaseModel):
     """Result of a batch upload."""
 
     accepted: int
+    received_at: datetime
+
+
+class LatestLocationEntry(BaseModel):
+    """The newest known position of one member.
+
+    Members with zero samples are intentionally omitted; presence is a separate
+    endpoint (AD-8), so the client calls both in parallel.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    member_id: UUID
+    display_name: str
+    role: str
+    latitude: float
+    longitude: float
+    motion_state: MotionState
+    accuracy_m: float | None
+    heading: float | None
+    recorded_at: datetime
     received_at: datetime

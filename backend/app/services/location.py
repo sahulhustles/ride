@@ -16,8 +16,13 @@ from app.core.errors import UnprocessableError
 from app.core.principal import Principal
 from app.core.time import utcnow
 from app.domain.alerts import NotificationDispatcher
+from app.realtime.pubsub import PubSubManager
 from app.repositories.location_sample import LocationSampleRepository, NewLocationSample
-from app.schemas.location import LocationBatchItem, LocationBatchResponse
+from app.schemas.location import (
+    LatestLocationEntry,
+    LocationBatchItem,
+    LocationBatchResponse,
+)
 from app.services.access import (
     ensure_room_open,
     get_accessible_room,
@@ -35,10 +40,27 @@ class LocationService:
         session: AsyncSession,
         settings: Settings,
         dispatcher: NotificationDispatcher | None = None,
+        pubsub: PubSubManager | None = None,
     ) -> None:
         self._session = session
         self._settings = settings
         self._dispatcher = dispatcher
+        self._pubsub = pubsub
+
+    async def latest_locations(
+        self,
+        room_id: UUID,
+        principal: Principal,
+    ) -> list[LatestLocationEntry]:
+        """Return one newest sample per member; members without samples are omitted.
+
+        This endpoint is pure location data (AD-8): presence stays in
+        ``GET /rooms/{id}/presence`` and clients fetch both in parallel.
+        """
+        room = await get_accessible_room(self._session, room_id, principal)
+        ensure_room_open(room)
+        rows = await LocationSampleRepository(self._session).latest_for_room(room_id)
+        return [LatestLocationEntry.model_validate(row) for row in rows]
 
     async def ingest_batch(
         self,
@@ -91,6 +113,7 @@ class LocationService:
             member_id=member.id,
             settings=self._settings,
             dispatcher=self._dispatcher,
+            pubsub=self._pubsub,
         )
         await self._session.commit()
         return LocationBatchResponse(accepted=len(items), received_at=now)

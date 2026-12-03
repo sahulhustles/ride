@@ -160,3 +160,11 @@ with an architecture diagram and a 60-second video.
 *Convoy isn't novel as an idea — live location sharing is a commodity. It's strong because
 it solves the specific, painful failure modes of group travel that generic tools ignore:
 the straggler, the dead zone, and the silent breakdown.*
+
+order 
+    Backend: alert WS broadcast + latest-positions + FCM dispatch + device-token endpoint.
+    Deploy backend with TLS (real users need a reachable, secure endpoint).
+    Mobile A (thin slice on a phone).
+    Mobile B (background/battery/offline/reconnect/push/deep-links).
+    Mobile C (compliance, signing, beta).
+    Then the reviewer demo — by that point it's trivial, because the real thing already works.

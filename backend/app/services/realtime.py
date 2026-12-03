@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.time import utcnow
+from app.domain.alerts import NotificationDispatcher
 from app.models.status_event import StatusEvent
+from app.realtime.pubsub import PubSubManager
 from app.repositories.location_sample import LocationSampleRepository
 from app.repositories.status_event import StatusEventRepository
 from app.schemas.websocket import WebSocketLocationMessage, WebSocketStatusMessage
@@ -28,9 +30,13 @@ class RealtimeService:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
+        dispatcher: NotificationDispatcher | None = None,
+        pubsub: PubSubManager | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
+        self._dispatcher = dispatcher
+        self._pubsub = pubsub
 
     async def record_location(
         self,
@@ -57,6 +63,8 @@ class RealtimeService:
                 room_id=room_id,
                 member_id=member_id,
                 settings=self._settings,
+                dispatcher=self._dispatcher,
+                pubsub=self._pubsub,
             )
             await session.commit()
 

@@ -70,6 +70,19 @@ class Settings(BaseSettings):
     # GPX import guardrails.
     gpx_max_points: int = Field(default=10_000, ge=2)
 
+    # --- Push notifications (Phase 5, AD-6/AD-7) ---
+    # Disabled by default so local dev and tests need no Firebase credentials.
+    fcm_enabled: bool = False
+    fcm_project_id: str | None = None
+    fcm_service_account_json: SecretStr | None = None
+    fcm_credentials_path: str | None = None
+
+    # --- Public URLs / production HTTP (Phase 5, AD-10) ---
+    public_base_url: str = "http://127.0.0.1:8000"
+    allowed_hosts: list[str] = Field(
+        default_factory=lambda: ["localhost", "127.0.0.1", "testserver"]
+    )
+
     # --- Maps (AD-2: Google Maps; keys come from env and are never committed) ---
     google_maps_api_key: SecretStr | None = None
 
@@ -86,6 +99,14 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("fcm_service_account_json", "fcm_credentials_path", mode="before")
+    @classmethod
+    def _blank_optional_string_is_none(cls, value: object) -> object:
+        """Treat empty FCM credential settings as unset."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @model_validator(mode="after")
     def _reject_local_secret_outside_local(self) -> Settings:
         """Fail fast if a deployment is still using the local placeholder secret."""
@@ -95,6 +116,24 @@ class Settings(BaseSettings):
         ):
             raise ValueError("JWT_SECRET must be set to a strong value outside local/test")
         return self
+
+    @model_validator(mode="after")
+    def _require_https_public_url_outside_local(self) -> Settings:
+        """Public invite links must be HTTPS in staging/production (AD-10)."""
+        if self.environment in {"staging", "production"} and not self.public_base_url.startswith(
+            "https://"
+        ):
+            raise ValueError("PUBLIC_BASE_URL must use https:// outside local/test")
+        return self
+
+    @property
+    def fcm_credentials_configured(self) -> bool:
+        """True when either supported Firebase credential source is present."""
+        return bool(self.fcm_service_account_json or self.fcm_credentials_path)
+
+    def invite_url(self, code: str) -> str:
+        """Build the public invite link for a room code."""
+        return f"{self.public_base_url.rstrip('/')}/join/{code}"
 
 
 @lru_cache

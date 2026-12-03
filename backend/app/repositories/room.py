@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.device_token import DeviceToken
 from app.models.location_sample import LocationSample
 from app.models.member import Member
 from app.models.room import Room
@@ -55,6 +56,13 @@ class RoomRepository:
         member_ids = select(Member.id).where(Member.room_id == room_id)
         await self._session.execute(
             delete(LocationSample).where(LocationSample.member_id.in_(member_ids))
+        )
+
+    async def wipe_device_tokens(self, room_id: UUID) -> None:
+        """Delete every push token belonging to the room (AD-9)."""
+        member_ids = select(Member.id).where(Member.room_id == room_id)
+        await self._session.execute(
+            delete(DeviceToken).where(DeviceToken.member_id.in_(member_ids))
         )
 
     async def list_expired(self, now: datetime) -> list[Room]:
